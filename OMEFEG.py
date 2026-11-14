@@ -45,6 +45,8 @@ from Vec3 import Vec3
 
 from Items3D import Items3D
 
+from MultiplayerHelper import init_multiplayer, update_multiplayer, disconnect
+
 class sin:
     def __init__(self) -> None:
         pass
@@ -343,9 +345,16 @@ NPCS = None
 
 IS_BENCH_OPENED = False
 
+LOG_IN_TYPE = "NONE"
+
+def set_log_in_type(type_):
+    global LOG_IN_TYPE
+
+    LOG_IN_TYPE = type_
+
 def init(render):
     global TEXT, coll, WORLD
-    global RENDER_DISTANCE, NETWORK, PLAYERS
+    global RENDER_DISTANCE, PLAYERS
     global min_x, max_x, min_y, max_y, hud
     global SLECTED, menus, selected, MULTIPLAYER
     global LOAD_WORLD, PLAYER, NPCS, TEST_ENTITY
@@ -382,6 +391,8 @@ def init(render):
 
     menus.load_template("settings", "assets/layouts/settings.json", {"toggle_audio": toggle_audio, "toggle_shaders": toggle_shaders, "back": back_from_settings})
 
+    menus.load_template("login", "assets/layouts/log_in.json", {"github_login": lambda: set_log_in_type("Github"), "guest_login": lambda: set_log_in_type("Guest")})
+
     menus.indexis["settings"].update_text("shaders", "Shaders: " + ("ON" if settings["shaders"] else "OFF"))
     menus.indexis["settings"].update_text("audio", "Audio: " + ("ON" if settings["audio"] else "OFF"))
 
@@ -415,17 +426,6 @@ def init(render):
     elif selected == "load_world":
         LOAD_WORLD = True
 
-    # Temporary diagnostic switch (env OMEFEG_NOSAVE=1): keep every chunk
-    # in RAM, never touch per-chunk save files (no reads, no writes, no
-    # directories). Loading an old world makes no sense without them, so
-    # it is forced to a fresh world. Revert by unsetting the variable
-    # (default off). Anything evicted is regenerated on return and edits
-    # outside RAM are lost, so don't build anything you love in this mode.
-    NO_SAVE = os.environ.get("OMEFEG_NOSAVE") == "1"
-    if NO_SAVE:
-        LOAD_WORLD = False
-        print("OMEFEG_NOSAVE=1: chunk persistence DISABLED (RAM only, nothing is saved)")
-
     if MULTIPLAYER:
         selected = None
 
@@ -433,21 +433,14 @@ def init(render):
 
     render.set_text_buffer("")
 
-    global _mp_address_cache
-    _mp_address_cache = None
+
     while selected is None and not render.window_should_close():
 
         render.poll_events()
 
         render.ctx.clear()
 
-        # update_text() rebuilds ALL glyph instances + full GPU upload, so
-        # only call it when the typed buffer actually changed (was: every
-        # frame while the address box was open).
-        _buf = render.request_text_buffer()
-        if _buf != _mp_address_cache:
-            _mp_address_cache = _buf
-            menus.indexis["multiplayer"].update_text("address", _buf)
+        menus.indexis["multiplayer"].update_text("address", render.request_text_buffer())
 
         menus.render()
 
@@ -457,15 +450,29 @@ def init(render):
 
     render.set_text_buffer("")
 
-    # The address prompt would otherwise stay rendered (and clickable) over
-    # gameplay forever, like any menu left in `active`.
     menus.deactivate("multiplayer")
-
-    render.set_input_mode(render.CURSOR,render.CURSOR_DISABLED)
 
     if selected is None:
         return
 
+    if MULTIPLAYER:
+        menus.activate("login")
+        while LOG_IN_TYPE == "NONE" and not render.window_should_close():
+
+            render.poll_events()
+
+            render.ctx.clear()
+
+            menus.render()
+
+            render.swap_buffers()
+
+        menus.deactivate("login")
+
+        if LOG_IN_TYPE == "NONE":
+            return
+
+    render.set_input_mode(render.CURSOR,render.CURSOR_DISABLED)
 
     seed = string_to_fixed_number(str(0), 10)
     random_seed = Random(seed)
@@ -486,15 +493,26 @@ def init(render):
             if MULTIPLAYER:
                 heightmap = PerlinNoiseFactory(octaves=1, seed=seed)
                 sin_world = False
-                result = login_with_github()
 
-                if result == "disabled":
-                    notification("OMEFEG", "Your OMEFEG account is disabled, go to https://tombenax.pythonanywhere.com and enable the account")
-                elif result is None:
-                    notification("OMEFEG", "You don't have an OMEFEG account, go to https://tombnax.pythonanywhere.com and login with Github")
+                if LOG_IN_TYPE == "Github":
+                    result = login_with_github()
+
+                    if result == "disabled":
+                        notification("OMEFEG", "Your OMEFEG account is disabled, go to https://tombenax.pythonanywhere.com and enable the account")
+                    elif result is None:
+                        notification("OMEFEG", "You don't have an OMEFEG account, go to https://tombenax.pythonanywhere.com and login with Github")
+                    else:
+                        print("Authenticatd") #NEVER SHOW THE github_access_token, it printed it because of an error, it hould have printed the username !IF YOUY LEAK IT! GO TO Github -> Settings -> Application -> Authorized OAuth apps AND REVOKE the ACCES, THN GO TO THE OMEFEG WEBSITE AND LOG IN AGAIN
+
+                    USERNAME = result["username"]
                 else:
-                    print("Username is", result)
+                    print("Logging in as guest")
 
+                    USERNAME = "GUEST"
+
+                HOST, PORT = ADDRESS.split(":")
+                
+                init_multiplayer(HOST, int(PORT), USERNAME)
 
             else:
                 if random.random() * 100 < 99:
@@ -602,14 +620,6 @@ def init(render):
     
 
     if MULTIPLAYER:
-        NETWORK = Network(
-            ADDRESS,
-            44699,
-            result
-        )
-
-
-
         PLAYERS = Model(render)
         v, i = load_obj("assets/models/player.obj")
         PLAYERS.add_model("player", vertices=v, indices=i)
@@ -669,10 +679,16 @@ ASK_EVERY = 1 #frames
 
 last_asked = 0
 
+with open("benchCombiners.json") as f:
+    BENCHCOMBINERS = json.load(f)
+
+OUTPOS = Vec3(1165, 353, 0)
+
+last_idx = -1
 
 def update(render:Render):
     global coll, min_x, max_x
-    global min_y, max_y, PLAYERS
+    global min_y, max_y, PLAYERS, last_idx
     global playerdata, hud, frames_passed
     global start_second, SLECTED, selected_block
     global pressed,blocks_placed, blocks_broken
@@ -688,14 +704,13 @@ def update(render:Render):
         coldbar.render()
         PLAYER.render_2D_stuff()
 
-        #print(x, y)
-
         slot1 = "empty"
         slot2 = "empty"
         slot3 = "empty"
         slot4 = "empty"
 
         for pos, name in zip(PLAYER.invitems.all_posses, PLAYER.inventory_list):
+
             x = pos.x
             y = pos.y
 
@@ -715,7 +730,24 @@ def update(render:Render):
                 if 290 <= y and 418 >= y:
                     slot4 = get_block_name_from_texture(name)
 
-        print(slot1, slot2, slot3, slot4)
+        PLAYER.invitems.remove_collectible(OUTPOS)
+
+        if comb1 := BENCHCOMBINERS.get(slot1):
+            if comb2 := comb1.get(slot2):
+                if comb3 := comb2.get(slot3):
+                    if out := comb3.get(slot4):
+                        PLAYER.invitems.add_collectibles([OUTPOS], [get_block_texture_from_name(out)])
+
+                        cx, cy = render.get_cursor_pos()
+                        if OUTPOS.x <= cx and OUTPOS.x+30 >= cx:
+                            if OUTPOS.y <= cy and OUTPOS.y+30 >= cy:
+                                if render.get_mouse_button(render.MOUSE_BUTTON_LEFT):
+                                    if slot1 != "empty": PLAYER.remove_inv_item(slot1)
+                                    if slot2 != "empty": PLAYER.remove_inv_item(slot2)
+                                    if slot3 != "empty": PLAYER.remove_inv_item(slot3)
+                                    if slot4 != "empty": PLAYER.remove_inv_item(slot4)
+
+                                    PLAYER.add_item_in_inventory(get_block_texture_from_name(out))
 
         render.set_input_mode(render.CURSOR,render.CURSOR_NORMAL)
 
@@ -785,8 +817,6 @@ def update(render:Render):
         if render.get_mouse_button(render.MOUSE_BUTTON_LEFT) == render.PRESS and cooldown.is_active:
             block_placed = (PLAYER.get_selcted_block(), position + normal)
 
-            print(WORLD.get_block_at(position))
-
             if WORLD.get_block_at(position).block == "bench":
                 IS_BENCH_OPENED = True
             else:
@@ -799,7 +829,21 @@ def update(render:Render):
             ITEMS.add_item(position, "assets/models/block.obj", block.texture)
 
     if MULTIPLAYER:
-        process_multiplayer(PLAYERS, blocks_placed, blocks_broken, PLAYER.camera)
+        players_data = update_multiplayer(PLAYER)
+
+        #TODO: finish implement
+
+        for idx, player in enumerate(players_data):
+            if idx > last_idx:
+                PLAYERS.add_instances([player["pos"]], [PLAYER_TEX], "player", [[player["pitch"], player["yaw"]-90, 0]])
+                last_idx = idx
+
+            elif len(players_data) < idx:
+                PLAYERS.remove_instance(idx, "player")
+
+            else:
+                PLAYERS.set_instance_position("player", idx, Vec3(*player["pos"]))
+                PLAYERS.set_instance_rotation("player", idx, [player["pitch"], player["yaw"]-90, 0])
 
     _g = globals()
     _l = locals()
@@ -874,22 +918,6 @@ except (AttributeError, NameError):
 if sound_player.is_playing:
     sound_player.stop()
 
-if MULTIPLAYER:
-    try:
-        stop_multiplayer_thread()
-    except NameError:
-        pass
-    try:
-        # Best-effort disconnect: don't hang shutdown on a lost packet.
-        NETWORK.socket.settimeout(0.5)
-        NETWORK.send(NETWORK.tag({"disconnect": True}))
-    except Exception:
-        pass
-    try:
-        NETWORK.close()
-    except Exception:
-        pass
-
 should_save = not MULTIPLAYER
 
 if should_save:
@@ -922,5 +950,7 @@ if should_save:
     print("Saved world")
 
 openal.oalQuit()
+
+disconnect()
 
 print("Stopped executing game.")

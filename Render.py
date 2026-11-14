@@ -1096,12 +1096,50 @@ class InstancedModel:
             self.program["repeatBlockTextures"].value = self.repeat_block_textures
         self.vao.render(instances=len(self.active_instances))
 
+    def move_instance(self, index, pos:Vec3):
+        self.instances[index] = Matrix44.from_translation(pos.xyz) @ self.instances[index]
+
+        self.active_instances[index] = Matrix44.from_translation(pos.xyz) @ self.active_instances[index]
+
+        self._upload()
+
+    def set_instance_position(self, index, pos:Vec3):
+        self.instances[index, 3, :3] = pos.xyz
+        self.active_instances[index, 3, :3] = pos.xyz
+        self._upload()
+
+    def set_instance_rotation(self, index, rot:Sequence[Number]):
+        """
+        TAKES DEGREES, NOT RADIANS
+        """
+        rotation = (
+            Matrix44.from_x_rotation(math.radians(rot[0]))
+            @ Matrix44.from_y_rotation(math.radians(rot[1]))
+            @ Matrix44.from_z_rotation(math.radians(rot[2]))
+        )
+        self.instances[index, :3, :3] = rotation[:3, :3]
+        self.active_instances[index, :3, :3] = rotation[:3, :3]
+        self._upload()
+
 
 class Model:
     def __init__(self, renderer:Render):
         self.instanedmodels:dict[str, InstancedModel] = {}
         self.animated_models = {}
         self.renderer = renderer
+
+    def move_instance(self, identifier, index, pos:Vec3):
+        self.instanedmodels[identifier].move_instance(index, pos)
+
+    def set_instance_position(self, identifier, index, pos:Vec3):
+        self.instanedmodels[identifier].set_instance_position(index, pos)
+    
+    def set_instance_rotation(self, identifier, index, rot:Sequence[Number]):
+        """
+        TAKES DEGREES, NOT RADIANS
+        """
+
+        self.instanedmodels[identifier].set_instance_rotation(index, rot)
 
     def add_model(self, identifier:str, **kwargs:dict[str, Any]):
         """
@@ -1113,9 +1151,6 @@ class Model:
         self.animated_models.pop(identifier, None)
         old = self.instanedmodels.get(identifier)
         if old is not None:
-            # The replaced model's GPU objects would otherwise leak: chunk
-            # dummy rebuilds replace this model on every block edit (and
-            # every frame while the player is inside the chunk).
             for resource in ("vao", "vbo", "ibo", "instance_buffer",
                              "layer_buffer"):
                 try:
@@ -1151,6 +1186,10 @@ class Model:
 
     
     def add_instances(self, positions:Sequence[Vec3 | Sequence[Number]] | np.ndarray, textures:list[int], model_identifier:str, rotations:list[list[Number]]=[]):
+        """
+        TAKES DEGREES, NOT RADIANS
+        """
+        
         self.instanedmodels[model_identifier].add_instances(positions, textures, rotations)
 
     def remove_instance(self, index:Number, model_identifier:str):
@@ -1773,10 +1812,26 @@ class Collectible:
         if instance_data.size:
             self.instance_buffer.write(instance_data.tobytes())
 
+    def remove_collectible(self, pos:Vec3):
+
+        try:
+
+            i = self.all_posses.index(pos)
+
+            self.instances = np.delete(self.instances, i, axis=0)
+            self.tex_insta = np.delete(self.tex_insta, i, axis=0)
+
+            self.all_posses.pop(i)
+
+            self._upload()
+
+        except ValueError:
+            pass
+
     def add_collectibles(
         self,
         positions: list[Vec3],
-        textures: list[int],
+        textures: list[int]
     ):
 
         self.all_posses.extend(positions)

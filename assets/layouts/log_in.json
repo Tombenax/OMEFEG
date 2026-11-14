@@ -1,0 +1,27 @@
+{
+  "elements": [
+    {
+      "text": "Choose the log-in method",
+      "pos": [
+        640,
+        108
+      ]
+    },
+    {
+      "text": "Log-in with Github",
+      "pos": [
+        640,
+        187.2
+      ],
+      "callback": "github_login"
+    },
+    {
+      "text": "Guest account",
+      "pos": [
+        640,
+        207.2
+      ],
+      "callback": "guest_login"
+    }
+  ]
+}

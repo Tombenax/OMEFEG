@@ -1,198 +1,98 @@
 import threading
 import time
-
-from server import UDPServer
-
-blocks_updates_id = 0
+import socket
+import json
 
 class Player:
-    def __init__(self, username, id, address):
-        self.coords = [0, 2, 0]
-        self.yaw, self.pitch = 0, 0
+    def __init__(self, username, idx):
         self.username = username
-        self.id = id
-        self.address = address
-        self.last_seen = time.time()
-        self.last_block_update_seen = 0
+        self.id = idx
 
-    def get_data(self):
+    def set(self, pos, yaw, pitch):
+        self.pos = pos
+        self.yaw = yaw
+        self.pitch = pitch
+    
+    def get(self):
         return {
-            "position": self.coords,
-            "pitch": self.pitch,
+            "id": self.id,
+            "pos": self.pos,
             "yaw": self.yaw,
-            "username": self.username,
-            "id": self.id
+            "pitch": self.pitch
         }
-
-
-players:dict[int:Player] = {}
 
 MAXPLAYERS = 10
 
 IDS = set(range(MAXPLAYERS))
 
-lock = threading.Lock()
+players:dict[int, Player] = {}
 
-# How long a client can go without sending a packet
-# before it is considered disconnected.
-CLIENT_TIMEOUT = 10
+th_lock = threading.Lock()
 
-block_updates = {}
+def send_data(client:socket.socket, data:dict):
+    client.send(
+        json.dumps(data)
+        .encode()
+    )
 
-class OMEFEGServer(UDPServer):
+def recive_data(client:socket.socket):
+    return json.loads(client.recv(4096).decode())
 
-    def remove_player(self, player_id):
-        """Remove a player and return their ID to the available IDs."""
-        player = players.pop(player_id, None)
+def handle_client(client:socket.socket):
+    my_idx = IDS.pop()
+    
+    print("Client connected with ID:", my_idx)
 
-        if player is None:
-            return
+    data = recive_data(client)
 
-        IDS.add(player_id)
+    print("Recived data:")
+    print(data)
 
-        print(f"Player {player.username} disconnected. ID {player_id} returned.")
+    send_data(client, {"status":"ok"})
 
-    def check_timeouts(self):
-        now = time.time()
+    my_player = Player(data["username"], my_idx)
 
-        for player_id, player in list(players.items()):
-            if now - player.last_seen >= CLIENT_TIMEOUT:
-                self.remove_player(player_id)
+    while True:
+        try:
+            data = recive_data(client)
 
-    def tick(self):
-        self.check_timeouts()
+            if data.get("content") == "disconnect": break
 
-    def handle_message(self, message, address):
-        global blocks_updates_id, block_updates
-        # Check for timed-out players whenever a packet arrives too.
-        self.check_timeouts()
+            with th_lock:
+                my_player.set(data["pos"], data["yaw"], data["pitch"])
+                players[my_idx] = my_player
 
-        ready_message = {
-            "ok": True
-        }
-
-        if message.get("connect"):
-            if not IDS:
-                return {
-                    "ok": False,
-                    "error": "Server is full",
-                }
-
-            # If this address is already connected, don't give it
-            # another ID.
+            c = []
             for player in players.values():
-                if player.address == address:
-                    player.last_seen = time.time()
+                if player != my_player:
+                    c.append(player.get())
 
-                    return {
-                        "ok": True,
-                        "id": player.id,
-                    }
+            send_data(client, {"status":"ok", "content":c})
 
-            player_id = IDS.pop()
+        except ValueError as e:
+            print("Error:")
+            print(e)
 
-            players[player_id] = Player(
-                message["username"],
-                player_id,
-                address
-            )
+            break
 
-            print(f"Player {message['username']} connected with ID {player_id}")
+    print("Client with ID", my_idx, "disconnected")
 
-            ready_message["id"] = player_id
+    IDS.add(my_idx)
 
-            return ready_message
-
-        if message.get("disconnect"):
-            player_id = message.get("id")
-
-            player = players.get(player_id)
-
-            # Make sure the player owns this ID/address.
-            if player is not None and player.address == address:
-                self.remove_player(player_id)
-
-            return ready_message
-
-        if message.get("setData"):
-            player = players.get(message["id"])
-
-            if player is None:
-                return {
-                    "ok": False,
-                    "error": "Invalid player ID",
-                }
-
-            # Prevent another client from pretending to be this player.
-            if player.address != address:
-                return {
-                    "ok": False,
-                    "error": "Invalid player address",
-                }
-
-            player.last_seen = time.time()
-
-            player.coords = message["coords"]
-            player.yaw = message["yaw"]
-            player.pitch = message["pitch"]
-
-            return ready_message
-
-        if message.get("getData"):
-            player_id = message.get("id")
-
-            # Refresh timeout for the client requesting data.
-            if player_id in players:
-                player = players[player_id]
-
-                if player.address == address:
-                    player.last_seen = time.time()
-
-            ready_message["players"] = []
-
-            for player in players.values():
-                ready_message["players"].append(player.get_data())
-
-            return ready_message
-
-        if message.get("getBlockData"):
-            player_id = message["id"]
-
-            ready_message["block_updates"] = []
-
-            pv = len(block_updates)
-
-            for update_idx in range(players[player_id].last_block_update_seen, pv):
-                block_update = block_updates[update_idx]
-                ready_message["block_updates"].append(block_update)
-
-            players[player_id].last_block_update_seen = pv
-
-            return ready_message
-
-        if message.get("setBlockData"):
-            if message["block update"]:
-                with lock:
-                        for bu in message["block update"]:
-                            block_updates[blocks_updates_id] = bu
-
-                            blocks_updates_id += 1
-
-            return ready_message
+    with th_lock:
+        players.pop(my_idx)
 
 
+PORT = 5000
 
-        return {
-            "ok": False,
-            "error": "Unknown message type",
-        }
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
+server.bind(('0.0.0.0', PORT))
 
-if __name__ == "__main__":
-    server = OMEFEGServer(port=44699)
+server.listen()
 
-    try:
-        server.start()
-    except KeyboardInterrupt:
-        print("\nStopping server...")
-        server.stop()
+while True:
+    client, address = server.accept()
+
+    thread = threading.Thread(target=handle_client, args=(client,), daemon=True)
+    thread.start()

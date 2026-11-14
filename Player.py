@@ -4,7 +4,7 @@ from allBlocks import *
 from Cooldown import Cooldown
 from allBlocks import *
 
-from utils import SoundPlayer, clip
+from utils import SoundPlayer, clip, get_block_texture_from_name
 
 from World import World
 
@@ -135,6 +135,11 @@ class Player:
 
         if self.chest_slot is not None: self.invitems.add_collectibles([Vec3(0, (HEIGHT - 40) / 2, 0)], [self.chest_slot])
 
+    def remove_inv_item(self, name:str):
+        self.inventory_list.remove(get_block_texture_from_name(name))
+        self.inventory.pop(get_block_texture_from_name(name))
+
+        self.rebuild_inv()
 
     def get_selcted_block(self):
         try:

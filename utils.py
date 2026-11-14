@@ -780,35 +780,78 @@ TEXTURE_TO_BLOCK = (
     Water,         # 10
     None,          # backpack is not a block (11)
     Bench,         # 12
-    None,          # 13 (PLACEHOLDER)
-    None,          # 14 (PLACEHOLDER)
-    None,          # 15 (PLACEHOLDER)
-    None,          # 16 (PLACEHOLDER)
-    None,          # 17 (PLACEHOLDER)
-    Unbrekable,    # 18
+    None,          # 13 (selected)
+    Unbrekable,    # 14
+    None,          # 15 (player)
+    None,          # 16 (cat)
+    None,          # 17 (stick)
+    None,          # 18 (stick_group)
+    None,          # 19 (plank_table)
 )
 
-TEXTURE_NAME = (
-    "birch_leave",   # 0
-    "birch_log",     # 1
-    "cobblestone",   # 2
-    "dirt",          # 3
-    "grass",         # 4
-    "oak_leave",     # 5
-    "oak_log",       # 6
-    "oak_planks",    # 7
-    "sand",          # 8
-    "stone",         # 9
-    "water",         # 10
-    "empty",         # backpack is not a block (11)
-    "bench",         # 12
-    "empty",         # 13 (PLACEHOLDER)
-    "empty",         # 14 (PLACEHOLDER)
-    "empty",         # 15 (PLACEHOLDER)
-    "empty",         # 16 (PLACEHOLDER)
-    "empty",         # 17 (PLACEHOLDER)
-    "unbrekable",    # 18
-)
+TEXTURE_NAME = {
+    BIRCH_LEAVE: "birch_leave",
+    BIRCH_LOG: "birch_log",  
+    COBBLESTONE: "cobblestone",
+    DIRT: "dirt",       
+    GRASS: "grass",      
+    OAK_LEAVE: "oak_leave",  
+    OAK_LOG: "oak_log",    
+    OAK_PLANKS: "oak_planks", 
+    SAND: "sand",       
+    STONE: "stone",      
+    WATER: "water",      
+    BACKPACK: "backpack",   
+    BENCH: "bench",      
+    SELECTED: "selected",   
+    UNBREKABLE: "unbrekable", 
+    PLAYER_TEX: "player",     
+    CAT: "cat",        
+    STICK: "stick",      
+    STICK_GROUP: "stick_group",
+    PLANK_TABLE: "plank_table",
+}
+
+NAME_TEXTURE = {
+    "birch_leave": BIRCH_LEAVE,
+    "birch_log": BIRCH_LOG,  
+    "cobblestone": COBBLESTONE,
+    "dirt": DIRT,       
+    "grass": GRASS,      
+    "oak_leave": OAK_LEAVE,  
+    "oak_log": OAK_LOG,    
+    "oak_planks": OAK_PLANKS, 
+    "sand": SAND,       
+    "stone": STONE,      
+    "water": WATER,     
+    "backpack": BACKPACK,  
+    "bench": BENCH,     
+    "selected": SELECTED,  
+    "unbrekable": UNBREKABLE,
+    "player": PLAYER_TEX,    
+    "cat": CAT,       
+    "stick": STICK,      
+    "stick_group": STICK_GROUP,
+    "plank_table": PLANK_TABLE
+}
+
+B_TEX_TO_I_TEX = {
+    BIRCH_LEAVE: ITEM_BIRCH_LEAVE,
+    BIRCH_LOG: ITEM_BIRCH_LOG,
+    COBBLESTONE: ITEM_COBBLESTONE,
+    DIRT: ITEM_DIRT,
+    GRASS: ITEM_GRASS,
+    OAK_LEAVE: ITEM_OAK_LEAVE,
+    OAK_LOG: ITEM_OAK_LOG,
+    OAK_PLANKS: ITEM_OAK_PLANKS,
+    SAND: ITEM_SAND,
+    STONE: ITEM_STONE,
+    WATER: ITEM_WATER,
+    BACKPACK: ITEM_BACKPACK,
+    STICK: ITEM_STICK,
+    STICK_GROUP: ITEM_STICK_GROUP,
+    PLANK_TABLE: ITEM_PLANK_TABLE
+}
 
 def get_block(name: str | int, position: Vec3 | Sequence[Number]):
     if isinstance(name, str):
@@ -823,6 +866,11 @@ def get_block(name: str | int, position: Vec3 | Sequence[Number]):
 def get_block_name_from_texture(tex:int):
     return TEXTURE_NAME[tex]
 
+def get_block_texture_from_name(name:str):
+    return NAME_TEXTURE.get(name, 0)
+
+def from_block_tex_to_item(tex:int):
+    return B_TEX_TO_I_TEX.get(tex, 0)
 
 @cache
 def sum_list(list1, list2):

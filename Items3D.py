@@ -8,6 +8,8 @@ from Vec3 import Vec3
 
 import numpy as np
 
+from utils import from_block_tex_to_item
+
 def points_are_close(p1, p2, margin=1.0):
     return np.linalg.norm(np.array(p1) - np.array(p2)) <= margin
 
@@ -56,7 +58,7 @@ class Items3D:
                 pos = item_mat[3][:3].copy()
 
                 if points_are_close(pos, player.pos.xyz, 1.0) or points_are_close(pos, player.pos.xyz + Y_ONE, 1.0): #picked up
-                    if player.add_item_in_inventory(identifier): # if it fits in the inventory
+                    if player.add_item_in_inventory(from_block_tex_to_item(identifier)): # if it fits in the inventory
                         self.model.remove_instances([pos], model_path)
                         self.items_rot.pop(unique_identifier)
                         self.items[model_path].pop(idx)

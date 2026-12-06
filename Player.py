@@ -137,7 +137,8 @@ class Player:
 
     def remove_inv_item(self, name:str):
         self.inventory_list.remove(get_block_texture_from_name(name))
-        self.inventory.pop(get_block_texture_from_name(name))
+        try: self.inventory.pop(get_block_texture_from_name(name))
+        except KeyError: pass
 
         self.rebuild_inv()
 
@@ -163,7 +164,7 @@ class Player:
 
     def add_item_in_inventory(self, item_id):
 
-        if item_id in self.inventory:
+        if item_id in self.inventory and False:
             self.inventory[item_id] += 1
 
             sp.playsound("assets/sounds/pickup.wav", sound_position=(0, 0, 0))
@@ -178,7 +179,7 @@ class Player:
 
                 self.inventory_list.append(item_id)
 
-                self.invitems.add_collectibles([Vec3((WIDTH/2-16) + 50*(len(self.inventory)-1), HEIGHT - 40.5, 0)], [item_id])
+                self.invitems.add_collectibles([Vec3((WIDTH/2-16) + 50*(len(self.inventory_list)-1), HEIGHT - 40.5, 0)], [item_id])
 
                 sp.playsound("assets/sounds/pickup.wav", sound_position=(0, 0, 0))
 

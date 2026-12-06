@@ -1,57 +1,118 @@
-"""
-Entity class for blender models
-"""
-
-from Render import Model
-from BlenderModel import attach_blender_model, BlenderAnimationPlayer, load_blender_model
-from BehaviurScript import BehaviurScript
-
+from BlenderModel import attach_blender_model
 from Vec3 import Vec3
+from importlib import import_module
+import inspect
+from math import radians
+from Render import load_obj
 
-from time import time
 
-class Entitys:
-    def __init__(self, render):
-        self.MODEL = Model(render)
-        self.entities_names = []
-        self.entities_names_to_evrything = {}
-        self.f__k_that = False
+class Entity:
+    def __init__(self, model: str, pos: Vec3, tex: int, script_name: str):
+        self.model = model
+        self.pos = pos
 
-    def add_entity(self, model_path:str, pos:Vec3, behaviur_script:BehaviurScript, tex:int):
+        self.script = import_module(
+            f"Entities_behaviur_scripts.{script_name}"
+        )
 
-        str_time = str(time())
-
-        name = model_path + str_time
-
-        if not model_path in self.entities_names:
-            attach_blender_model(self.MODEL, name, model_path, pos, tex)
-            self.entities_names_to_evrything[name] = (behaviur_script, self.MODEL.instanedmodels[name].active_instances[-1], name)
+        if model.endswith(".omefeg"):
+            attach_blender_model(
+                GENERAL_USE_MODEL, self.model, self.model, pos, tex
+            )
 
         else:
-            self.MODEL.add_instances([pos], [tex], name, [None])
-            model_data = load_blender_model(model_path)
-            player = BlenderAnimationPlayer(
-                model_data,
-                self.MODEL.instanedmodels[name].set_vertices,
-            )
-            self.MODEL.animated_models[name] = player
-            self.entities_names_to_evrything[name] = (behaviur_script, self.MODEL.instanedmodels[name].active_instances[-1], name)
+            v, i = load_obj(self.model)
+            GENERAL_USE_MODEL.add_model(self.model, vertices=v, indices=i)
+            GENERAL_USE_MODEL.add_instances([pos], [tex], self.model)
 
-        self.can_update = False
+        self._model_index = (
+            len(GENERAL_USE_MODEL.instanedmodels[self.model].instances) - 1
+        )
 
-    def update(self, dt):
-        for script, pos_matrix, name in self.entities_names_to_evrything.values():
-            if self.can_update or self.f__k_that:
-                update_status = script.update(pos_matrix, self.MODEL, name, dt)
-                self.f__k_that = True
+        self.script.init(self)
+
+        self._task = None
+        self._wait_time = 0
+        self._start_pos = None
+
+        self.rotation = Vec3(0, 0, 0)
+
+        self.dt = 0
+
+        ENTITIES.append(self) #ENTITIES in builtins
+
+    def update(self, dt, player, world):
+        self.dt = dt
+
+        if self._task is None:
+            result = self.script.update(self, player, world)
+
+            if inspect.isgenerator(result):
+                self._task = result
             else:
-                update_status = script.init(pos_matrix, self.MODEL, name, dt)
+                return
 
-            if update_status[0]:
-                self.MODEL.instanedmodels[name]._upload()
+        self._wait_time -= dt
 
-            if update_status[1]:
-                self.f__k_that = True
-    
-    def render_entities(self):
-        self.MODEL.render()
+        if self._wait_time > 0:
+            return
+
+        try:
+            self._wait_time = next(self._task)
+        except StopIteration:
+            self._task = None
+
+    def wait(self, seconds):
+        yield seconds
+
+    def set_pos(self, pos: Vec3):
+        GENERAL_USE_MODEL.set_instance_position(
+            self.model, self._model_index, pos
+        )
+        self.pos = pos
+
+    def move(self, move: Vec3):
+        GENERAL_USE_MODEL.move_instance(
+            self.model, self._model_index, move
+        )
+        self.pos += move
+
+    def move_in_time(self, move: Vec3, time: float):
+        start_pos = self.pos.copy()
+        elapsed = 0
+
+        while elapsed < time:
+            elapsed += self.dt
+
+            progress = min(elapsed / time, 1.0)
+
+            target_pos = start_pos + move * progress
+
+            self.set_pos(target_pos)
+
+            yield 0
+
+    def play_animation(self, animation_name, loop=True):
+        if getattr(GENERAL_USE_MODEL, "supports_instance_animations", False):
+            GENERAL_USE_MODEL.play_animation(
+                self.model, animation_name, self._model_index, loop
+            )
+        else:
+            GENERAL_USE_MODEL.play_animation(
+                self.model, animation_name, loop
+            )
+
+    def stop_animation(self, reset=False):
+        if getattr(GENERAL_USE_MODEL, "supports_instance_animations", False):
+            GENERAL_USE_MODEL.stop_animation(
+                self.model, animation_name, self._model_index, reset
+            )
+        else:
+            GENERAL_USE_MODEL.stop_animation(self.model, reset)
+
+    def set_rotation(self, pitch, yaw, roll):
+        self.rotation.x = pitch
+        self.rotation.y = yaw
+        self.rotation.z = roll
+
+        GENERAL_USE_MODEL.set_instance_rotation(self.model, self._model_index, self.rotation)

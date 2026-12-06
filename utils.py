@@ -766,28 +766,28 @@ NAME_TO_BLOCK: dict[str, type] = {
     "bench": Bench
 }
 
-TEXTURE_TO_BLOCK = (
-    Birch_Leave,   # 0
-    Birch_Log,     # 1
-    Cobblestone,   # 2
-    Dirt,          # 3
-    Grass,         # 4
-    Oak_Leave,     # 5
-    Oak_Log,       # 6
-    Oak_Planks,    # 7
-    Sand,          # 8
-    Stone,         # 9
-    Water,         # 10
-    None,          # backpack is not a block (11)
-    Bench,         # 12
-    None,          # 13 (selected)
-    Unbrekable,    # 14
-    None,          # 15 (player)
-    None,          # 16 (cat)
-    None,          # 17 (stick)
-    None,          # 18 (stick_group)
-    None,          # 19 (plank_table)
-)
+TEXTURE_TO_BLOCK = {
+    ITEM_BIRCH_LEAVE: Birch_Leave,   # 0
+    ITEM_BIRCH_LOG: Birch_Log,     # 1
+    ITEM_COBBLESTONE: Cobblestone,   # 2
+    ITEM_DIRT: Dirt,          # 3
+    ITEM_GRASS: Grass,         # 4
+    ITEM_OAK_LEAVE: Oak_Leave,     # 5
+    ITEM_OAK_LOG: Oak_Log,       # 6
+    ITEM_OAK_PLANKS: Oak_Planks,    # 7
+    ITEM_SAND: Sand,          # 8
+    ITEM_STONE: Stone,         # 9
+    ITEM_WATER: Water,         # 10
+    ITEM_BACKPACK: None,          # backpack is not a block (11)
+    ITEM_BENCH: Bench,         # 12
+    SELECTED: None,          # 13 (selected)
+    UNBREKABLE: Unbrekable,    # 14
+    PLAYER_TEX: None,          # 15 (player)
+    CAT: None,          # 16 (cat)
+    ITEM_STICK: None,          # 17 (stick)
+    ITEM_STICK_GROUP: None,          # 18 (stick_group)
+    ITEM_PLANK_TABLE: None,          # 19 (plank_table)
+}
 
 TEXTURE_NAME = {
     BIRCH_LEAVE: "birch_leave",
@@ -835,6 +835,25 @@ NAME_TEXTURE = {
     "plank_table": PLANK_TABLE
 }
 
+NAME_ITME_TEXTURE = {
+    "birch_leave": ITEM_BIRCH_LEAVE,
+    "birch_log": ITEM_BIRCH_LOG,  
+    "cobblestone": ITEM_COBBLESTONE,
+    "dirt": ITEM_DIRT,       
+    "grass": ITEM_GRASS,      
+    "oak_leave": ITEM_OAK_LEAVE,  
+    "oak_log": ITEM_OAK_LOG,    
+    "oak_planks": ITEM_OAK_PLANKS, 
+    "sand": ITEM_SAND,       
+    "stone": ITEM_STONE,      
+    "water": ITEM_WATER,     
+    "backpack": ITEM_BACKPACK,  
+    "bench": ITEM_BENCH,       
+    "stick": ITEM_STICK,      
+    "stick_group": ITEM_STICK_GROUP,
+    "plank_table": ITEM_PLANK_TABLE
+}
+
 B_TEX_TO_I_TEX = {
     BIRCH_LEAVE: ITEM_BIRCH_LEAVE,
     BIRCH_LOG: ITEM_BIRCH_LOG,
@@ -850,14 +869,39 @@ B_TEX_TO_I_TEX = {
     BACKPACK: ITEM_BACKPACK,
     STICK: ITEM_STICK,
     STICK_GROUP: ITEM_STICK_GROUP,
-    PLANK_TABLE: ITEM_PLANK_TABLE
+    PLANK_TABLE: ITEM_PLANK_TABLE,
+    None:None,
+    BENCH:ITEM_BENCH
+}
+
+I_TEX_TO_I_NAME = {
+    ITEM_BIRCH_LEAVE: "birch_leave",
+    ITEM_BIRCH_LOG: "birch_log",
+    ITEM_COBBLESTONE: "cobblestone",
+    ITEM_DIRT: "dirt",
+    ITEM_GRASS: "grass",
+    ITEM_OAK_LEAVE: "oak_leave",
+    ITEM_OAK_LOG: "oak_log",
+    ITEM_OAK_PLANKS: "oak_planks",
+    ITEM_SAND: "sand",
+    ITEM_STONE: "stone",
+    ITEM_WATER: "water",
+    ITEM_BACKPACK: "backpack",
+    ITEM_BENCH: "bench",
+    ITEM_STICK: "stick",
+    ITEM_STICK_GROUP: "stick_group",
+    ITEM_PLANK_TABLE: "plank_table",
 }
 
 def get_block(name: str | int, position: Vec3 | Sequence[Number]):
     if isinstance(name, str):
         return NAME_TO_BLOCK[name](position)
     elif isinstance(name, int):
-        return TEXTURE_TO_BLOCK[name](position)
+        ttb = TEXTURE_TO_BLOCK[name]
+        if ttb is None:
+            return None
+        else:
+            return ttb(position)
 
     print(Fore.YELLOW + f"Unrecognized block: {name}")
     print(Style.RESET_ALL)
@@ -869,8 +913,17 @@ def get_block_name_from_texture(tex:int):
 def get_block_texture_from_name(name:str):
     return NAME_TEXTURE.get(name, 0)
 
+def get_item_tex_from_name(name:str):
+    return NAME_ITME_TEXTURE.get(name)
+
+def get_item_tex_from_block_tex(tex:int):
+    return get_item_tex_from_name(get_block_name_from_texture(tex))
+
 def from_block_tex_to_item(tex:int):
     return B_TEX_TO_I_TEX.get(tex, 0)
+
+def from_item_tex_to_item_name(tex:int):
+    return I_TEX_TO_I_NAME.get(tex)
 
 @cache
 def sum_list(list1, list2):
@@ -984,10 +1037,6 @@ import time
 import webbrowser
 
 
-# ============================================================
-# CONFIG
-# ============================================================
-
 GITHUB_CLIENT_ID = "Ov23liEq6lhdqtrbibGf"
 
 OMEFEG_SERVER = (
@@ -1014,7 +1063,6 @@ def login_with_github():
             "client_id":
                 GITHUB_CLIENT_ID,
 
-            # We only need to identify the user.
             "scope":
                 "read:user user:email"
         },
@@ -1128,15 +1176,6 @@ def login_with_github():
         pass
 
 
-    # --------------------------------------------------------
-    # STEP 3
-    #
-    # Poll GitHub until the user authorizes.
-    #
-    # GitHub requires us to respect the interval returned
-    # above. Otherwise GitHub can return slow_down.
-    # --------------------------------------------------------
-
     start_time = time.time()
 
     while True:
@@ -1201,9 +1240,6 @@ def login_with_github():
         )
 
 
-        # ----------------------------------------------------
-        # User hasn't entered the code yet.
-        # ----------------------------------------------------
 
         if (
             token_data.get("error")
@@ -1217,9 +1253,6 @@ def login_with_github():
             continue
 
 
-        # ----------------------------------------------------
-        # GitHub says we're polling too quickly.
-        # ----------------------------------------------------
 
         if (
             token_data.get("error")
@@ -1295,12 +1328,6 @@ def login_with_github():
             break
 
 
-    # --------------------------------------------------------
-    # STEP 4
-    #
-    # Send the GitHub access token to YOUR server.
-    # --------------------------------------------------------
-
     server_response = requests.post(
         f"{OMEFEG_SERVER}/api/login/github",
 
@@ -1312,10 +1339,6 @@ def login_with_github():
         timeout=10
     )
 
-
-    # --------------------------------------------------------
-    # Server didn't accept the login.
-    # --------------------------------------------------------
 
     if server_response.status_code not in (
         200,
@@ -1336,10 +1359,6 @@ def login_with_github():
 
     result = server_response.json()
 
-
-    # --------------------------------------------------------
-    # Not registered on OMEFEG.
-    # --------------------------------------------------------
 
     if (
         result.get("status")
@@ -1405,10 +1424,7 @@ def login_with_github():
             "status":
                 result["account_status"],
 
-            # Keep this if your game needs to make
-            # authenticated GitHub API calls later.
-            "github_access_token":
-                access_token
+            "access_token": access_token
         }
 
 

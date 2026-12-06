@@ -183,6 +183,8 @@ class Vec3:
     def set_xy(self, x, y):
         self.xy = [x, y]
 
+ZERO = Vec3(0, 0, 0)
+
 if __name__ == "__main__":
     vec3 = Vec3(0, 1, 2)
 

@@ -20,19 +20,21 @@ if DESKTOP is None:
 else:
     DESKTOP = DESKTOP == "1"
 
+VR = True if os.environ.get("VR") == "1" else False
+
 if DESKTOP:
-    from Render import CUBE_MODEL_INFO
+    if not VR:
+        from Render import *
+    else:
+        from VRRender import *
 else:
-    from MobileRender import CUBE_MODEL_INFO
+    from MobileRender import *
+
 from allBlocks import *
 from lists import *
 from Number import Number
 from Vec3 import Vec3
 from collections.abc import Sequence
-if DESKTOP:
-    from Render import *
-else:
-    from MobileRender import *
 
 import threading
 
@@ -51,236 +53,61 @@ _PLAYER_NEIGHBOUR_OFFSETS = tuple(
 
 import math
 
-def circle_points(center:Vec3 | Sequence[Number], radius, size=1, gap=1, plane="XZ"):
-    """Dashed ring of tangentially-rotated blocks (like the sketch).
-
-    Blocks sit evenly spaced along the circumference with ``gap`` air
-    between neighbours (center-to-center spacing = ``size + gap``),
-    each rotated so one face points at the center and the next runs
-    along the curve -- the pinwheel look from the drawing. Verified
-    against the render pipeline: the inward face normal dot radial ==
-    1.0 at every angle, on all three planes.
-
-    plane: "XZ" (flat ring on the ground, spins around Y),
-           "XY" (upright ring facing +-Z, spins around Z),
-           "YZ" (upright ring facing +-X, spins around X).
-
-    Returns ``[(position: Vec3, rotation: Vec3), ...]``.
+def cube_points(center:Vec3 | Sequence[Number], lenght, size=1, gap=0.8, x=None, y=None, z=None, chunk_size=10, rotation=False):
     """
-    cx, cy, cz = center
-    plane = plane.upper()
-    if plane not in ("XZ", "XY", "YZ"):
-        raise ValueError(f"plane must be XZ, XY or YZ, got {plane!r}")
-
-    if radius <= 0:
-        return [(Vec3(cx, cy, cz), Vec3(0.0, 0.0, 0.0))]
-
-    circumference = 2 * math.pi * radius
-    count = max(3, int(round(circumference / (size + gap))))
-
-    points = []
-    for k in range(count):
-        print(f"{k}/{count}")
-        theta = 2 * math.pi * k / count
-        cos_t = math.cos(theta)
-        sin_t = math.sin(theta)
-
-        if plane == "XZ":
-            x = cx + radius * cos_t
-            y_pos = cy
-            z = cz + radius * sin_t
-            angles = [0.0, math.degrees(theta), 0.0]
-        elif plane == "XY":
-            x = cx + radius * cos_t
-            y_pos = cy + radius * sin_t
-            z = cz
-            angles = [0.0, 0.0, -math.degrees(theta)]
-        else:  # YZ
-            x = cx
-            y_pos = cy + radius * cos_t
-            z = cz + radius * sin_t
-            angles = [-math.degrees(theta), 0.0, 0.0]
-
-        points.append((Vec3(x, y_pos, z), Vec3(*angles)))
-
-    return points
-
-
-def sphere_points(center:Vec3 | Sequence[Number], radius, size=1, gap=0.8, x=None, y=None, z=None, chunk_size=10, rotation=False):
-    """Closed voxel sphere shell on the block grid.
-
-    Every integer voxel whose cube (``[g-0.5, g+0.5]`` per axis --
-    blocks are centered cubes, see Render) is crossed by the mathematical
-    sphere surface is emitted, so the shell has no holes by
-    construction. Voxel ``g`` is kept exactly when::
-
-        dist(center, cube) <= radius <= dist(center, farthest corner)
-
-    ``size``/``gap`` are kept for backward compatibility but no longer
-    affect the output (a dashed lattice cannot cover the grid without
-    holes, which is why they were dropped).
-
-    Pass a chunk origin ``x``, ``y``, ``z`` to emit only the voxels of
-    the sphere inside that cube: ``x <= gx < x + chunk_size``,
-    ``y <= gy < y + chunk_size`` and ``z <= gz < z + chunk_size``
-    (voxels are assigned by grid coords, so neighbouring chunks
-    partition the sphere with no doubles/misses). Omit them for the
-    whole sphere. Candidates are enumerated per y-slab (and clipped to
-    the chunk box), so chunk queries cost ~chunk volume, not ~sphere
-    volume.
-
-    ``rotation``: pass True to include the radial facing angles
-    (local +Y face points along the voxel-center radial normal).
-    Default False emits ``0.0, 0.0, 0.0`` for every block.
-
-    Returns ``[(position: Vec3, rotation: Vec3), ...]`` with integer
-    voxel coordinates and float angles.
+    lenght is from center to side
     """
-    cx, cy, cz = center
-    r = abs(float(radius))
-    r2 = r * r
 
-    # Voxel bounding box (superset of the shell), clipped to the chunk
-    # box when one is requested. +-1 slop is harmless: membership is
-    # re-checked exactly below.
-    bx0 = int(math.floor(cx - r - 1.0))
-    bx1 = int(math.ceil(cx + r + 1.0)) + 1
-    by0 = int(math.floor(cy - r - 1.0))
-    by1 = int(math.ceil(cy + r + 1.0)) + 1
-    bz0 = int(math.floor(cz - r - 1.0))
-    bz1 = int(math.ceil(cz + r + 1.0)) + 1
-    if x is None:
-        qx0, qx1 = bx0, bx1
-    else:
-        qx0 = max(bx0, int(math.floor(x)) - 1)
-        qx1 = min(bx1, int(math.ceil(x + chunk_size)) + 1)
-    if y is None:
-        qy0, qy1 = by0, by1
-    else:
-        qy0 = max(by0, int(y))
-        qy1 = min(by1, int(y) + chunk_size)
-    if z is None:
-        qz0, qz1 = bz0, bz1
-    else:
-        qz0 = max(bz0, int(math.floor(z)) - 1)
-        qz1 = min(bz1, int(math.ceil(z + chunk_size)) + 1)
-    if qx0 >= qx1 or qy0 >= qy1 or qz0 >= qz1:
-        return []
+    blocks_pos = []
 
-    xs = np.arange(qx0, qx1, dtype=np.float64)
-    ys = np.arange(qy0, qy1, dtype=np.float64)
-    zs = np.arange(qz0, qz1, dtype=np.float64)
+    x = int(x)
+    y = int(y)
+    z = int(z)
 
-    # Per-axis |voxel - center| and the min/max per-axis distances from
-    # the center to the voxel cube: min is 0 inside the slab, else the
-    # gap past the cube face; max is always the far side (+0.5).
-    ax = np.abs(xs - cx)
-    ay = np.abs(ys - cy)
-    az = np.abs(zs - cz)
-    pnx = np.maximum(ax - 0.5, 0.0)
-    pny = np.maximum(ay - 0.5, 0.0)
-    pnz = np.maximum(az - 0.5, 0.0)
-    pxx = ax + 0.5
-    pyy = ay + 0.5
-    pzz = az + 0.5
+    if ((center.z-lenght <= z and center.z+lenght >= z+chunk_size) and (center.x-lenght <= x and center.x+lenght >= x+chunk_size) and (y == center.y+lenght)):
+        for ofx in range(x, x + chunk_size):
+            for ofz in range(z, z + chunk_size):
+                blocks_pos.append((Vec3(ofx,
+                                        center.y+lenght,
+                                        ofz), Vec3(0, 0, 0)))
 
-    # Walk y in slabs to bound transient memory (~17 bytes/voxel:
-    # two float64 distance fields + one bool mask).
-    slab = max(1, 500000 // max(1, int(xs.size * zs.size)))
+    elif ((center.z-lenght <= z and center.z+lenght >= z+chunk_size) and (center.x-lenght <= x and center.x+lenght >= x+chunk_size) and (y == center.y-lenght)):
+        for ofx in range(x, x + chunk_size):
+            for ofz in range(z, z + chunk_size):
+                blocks_pos.append((Vec3(ofx,
+                                        center.y-lenght,
+                                        ofz), Vec3(180, 0, 0)))
 
-    out_gx, out_gy, out_gz, out_nx, out_ny, out_nz = [], [], [], [], [], []
-    for s in range(0, int(ys.size), slab):
-        e = min(int(ys.size), s + slab)
-        # (m, nx, nz) fields via broadcasting; no copies of the 1D terms.
-        dmin2 = (pnx[None, :, None] ** 2
-                 + pny[s:e, None, None] ** 2
-                 + pnz[None, None, :] ** 2)
-        dmax2 = (pxx[None, :, None] ** 2
-                 + pyy[s:e, None, None] ** 2
-                 + pzz[None, None, :] ** 2)
-        keep = (dmin2 <= r2) & (dmax2 >= r2)
-        if not bool(np.any(keep)):
-            continue
-        iy, ix, iz = np.where(keep)
-        gx = qx0 + ix
-        gy = qy0 + s + iy
-        gz = qz0 + iz
-        dx = xs[ix] - cx
-        dy = ys[s + iy] - cy
-        dz = zs[iz] - cz
-        dc = np.sqrt(dx * dx + dy * dy + dz * dz)
-        inv = np.zeros_like(dc)
-        nz_mask = dc > 0.0
-        inv[nz_mask] = 1.0 / dc[nz_mask]
-        # Voxel centered exactly on `center` (only possible for tiny
-        # radii): fall back to straight up.
-        nxk = dx * inv
-        nyk = dy * inv
-        nzk = dz * inv
-        nyk[~nz_mask] = 1.0
-        out_gx.append(gx)
-        out_gy.append(gy)
-        out_gz.append(gz)
-        out_nx.append(nxk)
-        out_ny.append(nyk)
-        out_nz.append(nzk)
+    elif ((center.y-lenght <= y and center.y+lenght >= y+chunk_size) and (center.x-lenght <= x and center.x+lenght >= x+chunk_size) and (z == center.z+lenght)):
+        for ofx in range(x, x + chunk_size):
+            for ofy in range(y, y + chunk_size):
+                blocks_pos.append((Vec3(ofx,
+                                        ofy,
+                                        center.z+lenght), Vec3(-90, 0, 0)))
 
-    if not out_gx:
-        return []
-    gx = np.concatenate(out_gx).astype(np.int64)
-    gy = np.concatenate(out_gy).astype(np.int64)
-    gz = np.concatenate(out_gz).astype(np.int64)
-    nx = np.concatenate(out_nx)
-    ny = np.concatenate(out_ny)
-    nz = np.concatenate(out_nz)
+    elif ((center.y-lenght <= y and center.y+lenght >= y+chunk_size) and (center.x-lenght <= x and center.x+lenght >= x+chunk_size) and (z == center.z-lenght)):
+        for ofx in range(x, x + chunk_size):
+            for ofy in range(y, y + chunk_size):
+                blocks_pos.append((Vec3(ofx,
+                                        ofy,
+                                        center.z-lenght), Vec3(90, 0, 0)))
 
-    # Exact voxel-chunk membership.
-    if x is not None or y is not None or z is not None:
-        keep = np.ones(gx.shape, dtype=bool)
-        if x is not None:
-            keep &= (gx >= x) & (gx < x + chunk_size)
-        if y is not None:
-            keep &= (gy >= y) & (gy < y + chunk_size)
-        if z is not None:
-            keep &= (gz >= z) & (gz < z + chunk_size)
-        if not bool(np.any(keep)):
-            return []
-        gx = gx[keep]
-        gy = gy[keep]
-        gz = gz[keep]
-        nx = nx[keep]
-        ny = ny[keep]
-        nz = nz[keep]
+    elif ((center.y-lenght <= y and center.y+lenght >= y+chunk_size) and (center.z-lenght <= z and center.z+lenght >= z+chunk_size) and (x == center.x+lenght)):
+        for ofz in range(z, z + chunk_size):
+            for ofy in range(y, y + chunk_size):
+                blocks_pos.append((Vec3(center.x+lenght,
+                                        ofy,
+                                        ofz), Vec3(0, 0, -90)))
 
-    n_out = int(gx.shape[0])
-    if n_out == 0:
-        return []
-    if rotation:
-        # Euler order in the renderer is M = Rx @ Ry @ Rz applied to row
-        # vectors (translation lives in row 3 of the instance matrix), so
-        # local +Y maps to (sin(ax)*sin(ay), cos(ax), -sin(ax)*cos(ay)).
-        # Inverting for the voxel normal (nx, ny, nz): ax = acos(ny),
-        # ay = -atan2(-nx, -nz). Verified against the repo's own pyrr:
-        # face-normal dot radial == 1.0 for every voxel, poles included
-        # (tilt 0/180 makes yaw irrelevant there, so the old pole
-        # special-cases are dropped; the old bottom branch emitted
-        # (0, 0), leaving tip voxels unflipped).
-        angle_x = -np.degrees(np.arccos(np.clip(-ny, -1.0, 1.0))) + 180.0
-        angle_y = -np.degrees(np.arctan2(-nx, -nz))
-    else:
-        angle_x = np.zeros(n_out, dtype=np.float64)
-        angle_y = np.zeros(n_out, dtype=np.float64)
-
-    angle_z = np.zeros(n_out, dtype=np.float64)
-    return [
-        (Vec3(int(px), int(py), int(pz)), Vec3(float(ax), float(ay), float(az)))
-        for px, py, pz, ax, ay, az in zip(gx, gy, gz, angle_x, angle_y, angle_z)
-    ]
+    elif ((center.y-lenght <= y and center.y+lenght >= y+chunk_size) and (center.z-lenght <= z and center.z+lenght >= z+chunk_size) and (x == center.x-lenght)):
+        for ofz in range(z, z + chunk_size):
+            for ofy in range(y, y + chunk_size):
+                blocks_pos.append((Vec3(center.x-lenght,
+                                        ofy,
+                                        ofz), Vec3(0, 0, 90)))
 
 
-def all_sphere_points(center:Vec3 | Sequence[Number], radius, size=1, gap=0.8, rotation=False):
-    """Return all voxels in a sphere shell, without chunk filtering."""
-    return sphere_points(center, radius, size=size, gap=gap, rotation=rotation)
+    return blocks_pos if blocks_pos else None
 
 BENCH_MODEL = load_obj("assets/models/bench.obj")
 
@@ -344,6 +171,9 @@ class World:
         return tuple(int(round(float(value))) for value in position)
 
     def place_block(self, block: Block, rotation=[0, 0, 0]):
+
+        if block is None: return
+
         self.blocks.add(block)
         self.update_queue.put(block.update(self.get_neighbours(block.position)))
         self.model.add_instances(
@@ -452,7 +282,7 @@ class World:
 
         self.generated_chunks.add((x, y, z))
 
-        sphere = sphere_points(self.origin, self.radius, x=x, y=y, z=z, gap=1, rotation=False)
+        sphere = cube_points(self.origin, self.radius, x=x, y=y, z=z, gap=1, rotation=False)
 
         positions = []
         rotations = []
@@ -467,16 +297,16 @@ class World:
             rotations.extend(arr[:, 1])
             textures = [GRASS] * len(arr)
 
-            stone_arr = [STONE] * len(arr)
+            #stone_arr = [STONE] * len(arr)
 
-            positions.extend(arr[:, 0] - rem)
-            rotations.extend(arr[:, 1] - rem)
-            textures.extend(stone_arr)
+            #positions.extend(arr[:, 0] - rem)
+            #rotations.extend(arr[:, 1] - rem)
+            #textures.extend(stone_arr)
 
 
-            positions.extend(arr[:, 0] - rem*2)
-            rotations.extend(arr[:, 1] - rem*2)
-            textures.extend([UNBREKABLE] * len(arr))
+            #positions.extend(arr[:, 0] - rem*2)
+            #rotations.extend(arr[:, 1] - rem*2)
+            #textures.extend([UNBREKABLE] * len(arr))
             
             blocks = self.load_structure("oak_medium_tree.json")
 
@@ -559,10 +389,12 @@ class World:
         rotations = sphere[1]
         tex = sphere[2]
 
+
         rotations = list(rotations)
         things = {}
         for index, (pos_, tex_) in enumerate(zip(pos, tex)):
             block = get_block(tex_, pos_)
+            if block is None: continue
             self.blocks.add(block)
             self.update_queue.put(block.update(self.get_neighbours(block.position)))
             rotation = tuple(rotations[index] if index < len(rotations) else (0, 0, 0))
@@ -608,9 +440,8 @@ class World:
         except Exception:
             if len(model.instances):
                 self.model.render()
-            print("Exception at 606 in World.py")
+            print("Exception at 411 in World.py")
             return
-
 
         if len(model.instances) and (
             self.last_xyz is None
@@ -638,14 +469,14 @@ class World:
 
             model._upload()
 
-            self.model.instanedmodels["block"] = model
+        model.render()
 
-        if len(model.instances):
-            self.model.render()
+        #if len(model.instances):
+        #    self.model.render()
 
     
     def get_block_at(self, position:Vec3 | Sequence[Number]):
-        return self.blocks.positions_blocks.get(tuple(position), None)
+        return self.blocks.positions_blocks.get(tuple(np.round(position.xyz)), None)
 
     def get_important_collisions(self, player_position:Vec3) -> set[tuple]:
         neighbours = self.get_neighbours(player_position.round(), player=True)

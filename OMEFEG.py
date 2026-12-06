@@ -13,12 +13,12 @@ import importlib as _importlib
 from random import Random 
 import json
 
-from Entity import Entitys
+from Entity import Entity
 from Player import Player
 
-from BehaviurScript import *
-
 from BlenderModel import attach_blender_model
+
+from NPC import NPC
 
 # True on PC, False on Android phones. Override with OMEFEG_DESKTOP=0/1.
 DESKTOP = os.environ.get("OMEFEG_DESKTOP")
@@ -27,8 +27,15 @@ if DESKTOP is None:
 else:
     DESKTOP = DESKTOP == "1"
 
+VR = True if os.environ.get("VR") == "1" else False
+
 if DESKTOP:
-    from Render import *
+    if not VR:
+        from Render import *
+    else:
+        from VRRender import *
+
+
 else:
     from MobileRender import *
 from Chunk import Chunk       
@@ -46,6 +53,8 @@ from Vec3 import Vec3
 from Items3D import Items3D
 
 from MultiplayerHelper import init_multiplayer, update_multiplayer, disconnect
+
+from TextBox import TextBox
 
 class sin:
     def __init__(self) -> None:
@@ -67,8 +76,6 @@ with open("worldgeneration/worldGeneration.json", "r") as f:
     rules = json.load(f)
 
 def convert_to_blocks(data):
-    # struct.iter_unpack in C (was Python int.from_bytes per field per
-    # block). Truncates torn tail like World.load_saved_blocks.
     if not data:
         return []
     _n = len(data) // 25 * 25
@@ -103,31 +110,14 @@ def convert_to_blocks(data):
     return blocks
 
 mods_names = []
-# Cached mod entry points: avoids per-frame exec() recompile (was
-# exec(f"...Mod.update...") for every mod on every frame).
 mods_update_funcs = []
 mods_init_funcs = []
 
-# Hoisted per-frame constants (were rebuilt as list literals each frame).
 _SONGS = os.listdir("assets/songs")
-# 3x3 chunk neighbourhood offsets around the camera chunk (10-block step).
-# Replaces square_range(camera, 1, 10) alloc per frame in update().
+
 _CHUNK_NEIGHBOUR_OFFSETS = tuple(
     (dx * 10, dz * 10) for dx in (-1, 0, 1) for dz in (-1, 0, 1)
 )
-# Collision-set cache: update() rebuilt set().union(*9 chunk sets) every
-# frame (~5k tuple allocs). Rebuilt only when membership changes.
-_occ_cache = set()
-_occ_cache_sig = None
-# Selection-highlight cache: skip Matrix44 alloc + full buffer upload when
-# the raycast target did not move.
-_selected_cache_pos = None
-_selected_cache_normal = None
-# Multiplayer PLAYERS cache: skip zero+re-upload when nobody moved.
-_mp_last_posses_sig = None
-# Multiplayer address-box cache: update_text() rebuilds ALL glyph
-# instances, so only call it when the buffer actually changed.
-_mp_address_cache = None
 
 def load_mods():
     if not os.path.isdir("mods"):
@@ -232,10 +222,6 @@ class Menus:
             callback = callbacks_lookup.get(element.get("callback"))
             identifier = element.get("id", f"{idx_or_name}:{index}")
             text_value = element.get("text", "No text component found")
-            # NOTE: no manual x-shift here. InstancedText already
-            # autocenters every entry on its anchor, and the click box
-            # uses the same centered span; shifting here would cancel the
-            # centering (and misalign clicks). Anchors live in the JSONs.
             position = list(element.get("pos", (30, 30)))
             text.add_texts(
                 [text_value],
@@ -341,7 +327,7 @@ CHUNK_GENERATION_THREADS = 5
 
 PLAYER = None
 
-NPCS = None
+ENTITIES:list[Entity] = []
 
 IS_BENCH_OPENED = False
 
@@ -354,10 +340,10 @@ def set_log_in_type(type_):
 
 def init(render):
     global TEXT, coll, WORLD
-    global RENDER_DISTANCE, PLAYERS
+    global RENDER_DISTANCE, PLAYERS, GREETER
     global min_x, max_x, min_y, max_y, hud
     global SLECTED, menus, selected, MULTIPLAYER
-    global LOAD_WORLD, PLAYER, NPCS, TEST_ENTITY
+    global LOAD_WORLD, PLAYER, ENTITIES, TEST_ENTITY
     global ITEMS, coldbar, body_slots, bench_gui
 
     PLAYER = Player(render)
@@ -365,12 +351,6 @@ def init(render):
     RENDER_DISTANCE = 15
 
     menus = Menus(render)
-
-    NPCS = Model(render)
-
-    attach_blender_model(NPCS, "NPC", "assets/models/NPC.omefeg", (10, 1001, 0), 15)
-
-    NPCS.play_animation("NPC", "Idle")
 
     ITEMS = Items3D(render)
 
@@ -411,6 +391,14 @@ def init(render):
         menus.render()
 
         render.swap_buffers()
+
+        #for up in get_schedule_render():
+        #    if up[1] is None: up[0].vao.render()
+        #    else: up[0].vao.render(instances=up[1])
+
+        #clear_schedule_render()
+
+        #TODO:thing
 
 
     menus.deactivate("mainscreen")
@@ -502,7 +490,7 @@ def init(render):
                     elif result is None:
                         notification("OMEFEG", "You don't have an OMEFEG account, go to https://tombenax.pythonanywhere.com and login with Github")
                     else:
-                        print("Authenticatd") #NEVER SHOW THE github_access_token, it printed it because of an error, it hould have printed the username !IF YOUY LEAK IT! GO TO Github -> Settings -> Application -> Authorized OAuth apps AND REVOKE the ACCES, THN GO TO THE OMEFEG WEBSITE AND LOG IN AGAIN
+                        print("Authenticatd") #NEVER SHOW THE github_access_token, it printed it because of an error, it hould have printed the username !IF YOUY LEAK IT! GO TO Github -> Settings -> Application -> Authorized OAuth apps AND REVOKE the ACCES, THEN GO TO THE OMEFEG WEBSITE AND LOG IN AGAIN
 
                     USERNAME = result["username"]
                 else:
@@ -511,8 +499,11 @@ def init(render):
                     USERNAME = "GUEST"
 
                 HOST, PORT = ADDRESS.split(":")
-                
-                init_multiplayer(HOST, int(PORT), USERNAME)
+
+                try:
+                    init_multiplayer(HOST, int(PORT), USERNAME, result["access_token"])
+                except UnboundLocalError:
+                    init_multiplayer(HOST, int(PORT), USERNAME, None)
 
             else:
                 if random.random() * 100 < 99:
@@ -522,47 +513,15 @@ def init(render):
                     heightmap = sin()
                     sin_world = True
 
-    WORLD = World(render, 1_000_000, [0, 0, 0], 100) #, random_seed, heightmap, rules, sin_world=sin_world, biomes = not FLAT, persistent=(not MULTIPLAYER and not NO_SAVE))
+    WORLD = World(render, 100_000_000, [0, 0, 0], 100) #, random_seed, heightmap, rules, sin_world=sin_world, biomes = not FLAT, persistent=(not MULTIPLAYER and not NO_SAVE))
 
     WORLD.place_block(get_block(BENCH, Vec3(5, WORLD.radius+1, 0)))
 
     PLAYER.set_pos(Vec3(0, WORLD.radius+1, 0))
 
-    TEST_ENTITY = Entitys(render)
+    TEST_ENTITY = Entity("assets/models/cat.omefeg", Vec3(3, WORLD.radius+1, 0), CAT, "Cat")
 
-    BS = BehaviurScript({ # not b***s**t
-        "init":[
-        ],
-
-        "update":[
-            START_ANIMATION("Idle", True),
-            RANDOM_NUMBER(1, 3, "RAND_TIME_IDLE"),
-            MULT_VEC("RAND_TIME_IDLE", 2, "RAND_TIME_IDLE"),
-            WAIT("RAND_TIME_IDLE"),
-
-            START_ANIMATION("IdleToWalk", False),
-            WAIT(2),
-
-            START_ANIMATION("Walk", True),
-
-            SET_VARIABLE("PLAYER_POS", PLAYER.pos),
-            RANDOM_NUMBER(1, 10, "RAND_TIME_MOVE"),
-
-            #calculate direction
-
-            MIN_VEC("position", "PLAYER_POS", "DIR_VECT"),
-
-            MULT_VEC("DIR_VECT", Vec3(1, 0, 1)),
-            MULT_VEC("DIR_VECT", Vec3(-1, 0, -1)),
-
-            #MUL_VEC_INT("RAND_VECT", "RAND_TIME_MOVE"),
-
-            ROTATE_FROM_DIRECTION_VECTOR("DIR_VECT", 90),
-            MOVE("DIR_VECT", "RAND_TIME_MOVE"),
-        ]
-    })
-
-    TEST_ENTITY.add_entity("assets/models/cat.omefeg", Vec3(3, WORLD.radius+1, 0), BS, CAT)
+    GREETER = NPC(Vec3(10, WORLD.radius+1-0.5, 0), "NPC")
 
     if LOAD_WORLD:
         saved_player = open_save_file("player.bin", load_player)
@@ -687,7 +646,7 @@ OUTPOS = Vec3(1165, 353, 0)
 last_idx = -1
 
 def update(render:Render):
-    global coll, min_x, max_x
+    global coll, min_x, max_x, GREETER
     global min_y, max_y, PLAYERS, last_idx
     global playerdata, hud, frames_passed
     global start_second, SLECTED, selected_block
@@ -716,19 +675,19 @@ def update(render:Render):
 
             if 20 <= x and 148 >= x:
                 if 290 <= y and 418 >= y:
-                    slot1 = get_block_name_from_texture(name)
+                    slot1 = from_item_tex_to_item_name(name)
 
             elif 220 <= x and 348 >= x:
                 if 290 <= y and 418 >= y:
-                    slot2 = get_block_name_from_texture(name)
+                    slot2 = from_item_tex_to_item_name(name)
 
             elif 420 <= x and 548 >= x:
                 if 290 <= y and 418 >= y:
-                    slot3 = get_block_name_from_texture(name)
+                    slot3 = from_item_tex_to_item_name(name)
 
             elif 620 <= x and 748 >= x:
                 if 290 <= y and 418 >= y:
-                    slot4 = get_block_name_from_texture(name)
+                    slot4 = from_item_tex_to_item_name(name)
 
         PLAYER.invitems.remove_collectible(OUTPOS)
 
@@ -736,7 +695,7 @@ def update(render:Render):
             if comb2 := comb1.get(slot2):
                 if comb3 := comb2.get(slot3):
                     if out := comb3.get(slot4):
-                        PLAYER.invitems.add_collectibles([OUTPOS], [get_block_texture_from_name(out)])
+                        PLAYER.invitems.add_collectibles([OUTPOS], [get_item_tex_from_name(out)])
 
                         cx, cy = render.get_cursor_pos()
                         if OUTPOS.x <= cx and OUTPOS.x+30 >= cx:
@@ -747,7 +706,7 @@ def update(render:Render):
                                     if slot3 != "empty": PLAYER.remove_inv_item(slot3)
                                     if slot4 != "empty": PLAYER.remove_inv_item(slot4)
 
-                                    PLAYER.add_item_in_inventory(get_block_texture_from_name(out))
+                                    PLAYER.add_item_in_inventory(get_item_tex_from_name(out))
 
         render.set_input_mode(render.CURSOR,render.CURSOR_NORMAL)
 
@@ -829,40 +788,48 @@ def update(render:Render):
             ITEMS.add_item(position, "assets/models/block.obj", block.texture)
 
     if MULTIPLAYER:
-        players_data = update_multiplayer(PLAYER)
+        players_data, player_idx = update_multiplayer(PLAYER)
 
-        #TODO: finish implement
+        if players_data is not None:
+            for idx, player in enumerate(players_data):
+                if player["id"] == player_idx: continue
 
-        for idx, player in enumerate(players_data):
-            if idx > last_idx:
-                PLAYERS.add_instances([player["pos"]], [PLAYER_TEX], "player", [[player["pitch"], player["yaw"]-90, 0]])
-                last_idx = idx
+                if idx > last_idx:
+                    PLAYERS.add_instances([player["pos"]], [PLAYER_TEX], "player", [[player["pitch"], player["yaw"]-90, 0]])
+                    last_idx = idx
 
-            elif len(players_data) < idx:
-                PLAYERS.remove_instance(idx, "player")
+                elif len(players_data) < idx:
+                    PLAYERS.remove_instance(idx, "player")
+                    last_idx = idx-1
 
-            else:
-                PLAYERS.set_instance_position("player", idx, Vec3(*player["pos"]))
-                PLAYERS.set_instance_rotation("player", idx, [player["pitch"], player["yaw"]-90, 0])
+                else:
+                    PLAYERS.set_instance_position("player", idx, Vec3(*player["pos"]))
+                    PLAYERS.set_instance_rotation("player", idx, [player["pitch"], player["yaw"]-90, 0])
+
 
     _g = globals()
     _l = locals()
     for _update_fn in mods_update_funcs:
         try:
-            _update_fn(_g, _l)
-        except Exception:
+            _update_fn()
+        except Exception as e:
+            print("Exception while updating mod")
+            print("Error:")
+            print(e)
             continue
 
     WORLD.update()
     WORLD.render_blocks()
+
+    GENERAL_USE_MODEL.render()
 
     if result: SLECTED.render()
 
     ITEMS.update(render.dt, PLAYER)
     ITEMS.render()
 
-    TEST_ENTITY.update(render.dt)
-    TEST_ENTITY.render_entities()
+    for entity in ENTITIES:
+        entity.update(render.dt, PLAYER, WORLD)
 
     if MULTIPLAYER:
         PLAYERS.render()
@@ -910,6 +877,18 @@ def update(render:Render):
 
 render = Render(init, update, settings)
 
+GENERAL_USE_MODEL = Model(render)
+
+import builtins
+
+builtins.GENERAL_USE_MODEL = GENERAL_USE_MODEL
+
+builtins.render = render
+
+builtins.ENTITIES = ENTITIES
+
+render.start()
+
 try:
     WORLD.shutdown_threads(wait=False)
 except (AttributeError, NameError):
@@ -929,7 +908,9 @@ if should_save:
 
     for idx, block in enumerate(WORLD.blocks.blocks_list):
 
-        print(f"Save: {round((idx+1)/lbl*100, 2)}%")
+        percentage = round((idx+1)/lbl*100, 2)
+
+        if percentage % 10 == 0: print(f"Save: {percentage}%")
 
         world_data += struct.pack(">dddb", *block.position, block.texture)
 
@@ -951,6 +932,7 @@ if should_save:
 
 openal.oalQuit()
 
-disconnect()
+if MULTIPLAYER:
+    disconnect()
 
 print("Stopped executing game.")

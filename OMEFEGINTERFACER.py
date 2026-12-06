@@ -48,6 +48,9 @@ def send_notification(title:str, message:str):
 def get_camera():
     return get_variable("CAMERA")
 
+def get_player():
+    return get_variable("PLAYER")
+
 def get_world():
     return get_variable("WORLD")
 

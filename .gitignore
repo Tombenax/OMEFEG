@@ -10,3 +10,4 @@ logs/
 # Android build leftovers
 .Android/
 *.apk
+server.key

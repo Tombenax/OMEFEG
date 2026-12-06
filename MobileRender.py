@@ -1084,7 +1084,7 @@ class Camera:
                 self.dx *= -1
 
         self.yaw += self.dx * self.sensitivity
-        self.pitch -= self.dy * self.sensitivity
+        self.pitch = max(-89.0, min(89.0, self.pitch - self.dy * self.sensitivity))
 
         self.last_x = x
         self.last_y = y

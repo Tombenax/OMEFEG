@@ -6,7 +6,7 @@ from pyrr import Matrix44
 
 from Number import Number
 from Vec3 import Vec3
-from BlenderModel import attach_blender_model
+from BlenderModel import BlenderAnimationPlayer, attach_blender_model
 import moderngl
 from PIL import Image
 import numpy as np
@@ -276,6 +276,8 @@ class Render:
         self.init_function = init_function
         self.update_function = update_function
         self.settings = settings if settings is not None else {"shaders": True}
+
+    def start(self):
 
         self.text_buffer = ""
 
@@ -925,6 +927,8 @@ class InstancedModel:
 
         self.active_instances = np.zeros((0, 4, 4), dtype="f8")
         self.active_tex_insta = np.zeros((0,), dtype="f8")
+        self.active_instance_indices = np.zeros((0,), dtype=np.intp)
+        self.animated_instance_indices = set()
 
     def add_instances(self, positions:Sequence[Vec3 | Sequence[Number]] | np.ndarray, textures:list[int] | np.ndarray, rotations:list[list[Number]]=[], upload=True):
 
@@ -949,6 +953,7 @@ class InstancedModel:
 
             new_models[idx] = x @ y @ z @ new_models[idx]
 
+        first_index = len(self.instances)
         self.instances = np.concatenate((self.instances, new_models))
 
         self.tex_insta = np.concatenate((self.tex_insta, np.array(textures, dtype="f8")))
@@ -959,24 +964,33 @@ class InstancedModel:
         self.active_instances = np.concatenate((self.active_instances, new_models))
 
         self.active_tex_insta = np.concatenate((self.active_tex_insta, np.array(textures, dtype="f8")))
+        self.active_instance_indices = np.concatenate((
+            self.active_instance_indices,
+            np.arange(first_index, first_index + len(new_models), dtype=np.intp),
+        ))
 
         if upload:
             self._upload()
 
     def remove_instance(self, i, upload=True):
         """Remove an instance at the given indx"""
-        removed_model = self.instances[i].copy()
-        removed_tex = self.tex_insta[i].copy()
+        if i < 0:
+            i += len(self.instances)
+        if i < 0 or i >= len(self.instances):
+            raise IndexError("instance index out of range")
 
+        active_mask = self.active_instance_indices != i
+        self.active_instances = self.active_instances[active_mask]
+        self.active_tex_insta = self.active_tex_insta[active_mask]
+        self.active_instance_indices = self.active_instance_indices[active_mask]
         self.instances = np.delete(self.instances, i, axis=0)
         self.tex_insta = np.delete(self.tex_insta, i, axis=0)
-
-        # Keep the visible subset in sync: drop one matching entry.
-        for j in range(len(self.active_instances)):
-            if self.active_tex_insta[j] == removed_tex and np.array_equal(self.active_instances[j], removed_model):
-                self.active_instances = np.delete(self.active_instances, j, axis=0)
-                self.active_tex_insta = np.delete(self.active_tex_insta, j, axis=0)
-                break
+        self.active_instance_indices[self.active_instance_indices > i] -= 1
+        self.animated_instance_indices = {
+            index - 1 if index > i else index
+            for index in self.animated_instance_indices
+            if index != i
+        }
 
         if upload:
             self._upload()
@@ -995,14 +1009,21 @@ class InstancedModel:
         removed = int(np.count_nonzero(remove_mask))
 
         if removed:
+            old_indices = self.active_instance_indices.copy()
+            keep_active = ~remove_mask[old_indices]
+            self.active_instances = self.active_instances[keep_active]
+            self.active_tex_insta = self.active_tex_insta[keep_active]
+            old_indices = old_indices[keep_active]
+            remapped_indices = np.cumsum(~remove_mask, dtype=np.intp) - 1
+            self.active_instance_indices = remapped_indices[old_indices]
             self.instances = self.instances[~remove_mask]
             self.tex_insta = self.tex_insta[~remove_mask]
 
-            if len(self.active_instances):
-                active_mask = _position_match_mask(self.active_instances[:, 3, :3], positions)
-                if np.any(active_mask):
-                    self.active_instances = self.active_instances[~active_mask]
-                    self.active_tex_insta = self.active_tex_insta[~active_mask]
+            self.animated_instance_indices = {
+                int(remapped_indices[index])
+                for index in self.animated_instance_indices
+                if not remove_mask[index]
+            }
 
             if upload:
                 self._upload()
@@ -1016,6 +1037,21 @@ class InstancedModel:
         layer_bytes = self.active_tex_insta.astype('i4').tobytes()
         self.layer_buffer.orphan(len(layer_bytes))
         self.layer_buffer.write(layer_bytes)
+
+    def _visible_instance_mask(self):
+        if not self.animated_instance_indices:
+            return np.ones(len(self.active_instance_indices), dtype=bool)
+        return ~np.isin(
+            self.active_instance_indices,
+            tuple(self.animated_instance_indices),
+        )
+
+    def set_instance_animated(self, index, animated):
+        if animated:
+            self.animated_instance_indices.add(index)
+        else:
+            self.animated_instance_indices.discard(index)
+        self._upload()
 
     def set_vertices(self, vertices):
         vertices = np.asarray(vertices, dtype="f8").reshape(-1)
@@ -1057,55 +1093,60 @@ class InstancedModel:
             return
 
         if visible:
-            # Add every master entry at the requested positions that is
-            # not already in the active subset (exact matrix+texture
-            # match, so rotated duplicates at one position all restore).
             candidates = _position_match_mask(self.instances[:, 3, :3], positions)
             if not np.any(candidates):
                 return
-            active_keys = {(m.tobytes(), float(t)) for m, t in zip(self.active_instances, self.active_tex_insta)}
-            to_add_models = []
-            to_add_tex = []
-            for idx in np.nonzero(candidates)[0]:
-                if (self.instances[idx].tobytes(), float(self.tex_insta[idx])) not in active_keys:
-                    to_add_models.append(self.instances[idx])
-                    to_add_tex.append(self.tex_insta[idx])
-            if to_add_models:
+            active_indices = set(self.active_instance_indices.tolist())
+            to_add_indices = [
+                idx for idx in np.flatnonzero(candidates)
+                if idx not in active_indices
+            ]
+            if to_add_indices:
                 self.active_instances = np.concatenate(
-                    (self.active_instances, np.stack(to_add_models).astype("f8"))
+                    (self.active_instances, self.instances[to_add_indices])
                 )
                 self.active_tex_insta = np.concatenate(
-                    (self.active_tex_insta, np.array(to_add_tex, dtype="f8"))
+                    (self.active_tex_insta, self.tex_insta[to_add_indices])
+                )
+                self.active_instance_indices = np.concatenate(
+                    (self.active_instance_indices, np.asarray(to_add_indices, dtype=np.intp))
                 )
                 self._upload()
         else:
             if len(self.active_instances) == 0:
                 return
-            hide_mask = _position_match_mask(self.active_instances[:, 3, :3], positions)
+            active_positions = self.instances[
+                self.active_instance_indices, 3, :3
+            ]
+            hide_mask = _position_match_mask(active_positions, positions)
             if np.any(hide_mask):
                 self.active_instances = self.active_instances[~hide_mask]
                 self.active_tex_insta = self.active_tex_insta[~hide_mask]
+                self.active_instance_indices = self.active_instance_indices[~hide_mask]
                 self._upload()
 
     def render(self):
         if getattr(self, "_hidden", False):
             return
-        if len(self.active_instances) == 0: return
-
-        if not self.is_chunk_dummy:
-            self.program["repeatBlockTextures"].value = self.repeat_block_textures
-        self.vao.render(instances=len(self.active_instances))
+        visible_count = int(np.count_nonzero(self._visible_instance_mask()))
+        if visible_count == 0: return
+        
+        self.vao.render(instances=visible_count)
 
     def move_instance(self, index, pos:Vec3):
         self.instances[index] = Matrix44.from_translation(pos.xyz) @ self.instances[index]
 
-        self.active_instances[index] = Matrix44.from_translation(pos.xyz) @ self.active_instances[index]
+        active_indices = np.flatnonzero(self.active_instance_indices == index)
+        self.active_instances[active_indices] = (
+            Matrix44.from_translation(pos.xyz) @ self.active_instances[active_indices]
+        )
 
         self._upload()
 
     def set_instance_position(self, index, pos:Vec3):
         self.instances[index, 3, :3] = pos.xyz
-        self.active_instances[index, 3, :3] = pos.xyz
+        active_indices = np.flatnonzero(self.active_instance_indices == index)
+        self.active_instances[active_indices, 3, :3] = pos.xyz
         self._upload()
 
     def set_instance_rotation(self, index, rot:Sequence[Number]):
@@ -1118,7 +1159,8 @@ class InstancedModel:
             @ Matrix44.from_z_rotation(math.radians(rot[2]))
         )
         self.instances[index, :3, :3] = rotation[:3, :3]
-        self.active_instances[index, :3, :3] = rotation[:3, :3]
+        active_indices = np.flatnonzero(self.active_instance_indices == index)
+        self.active_instances[active_indices, :3, :3] = rotation[:3, :3]
         self._upload()
 
 
@@ -1126,7 +1168,9 @@ class Model:
     def __init__(self, renderer:Render):
         self.instanedmodels:dict[str, InstancedModel] = {}
         self.animated_models = {}
+        self.animated_instance_models = {}
         self.renderer = renderer
+        self.supports_instance_animations = True
 
     def move_instance(self, identifier, index, pos:Vec3):
         self.instanedmodels[identifier].move_instance(index, pos)
@@ -1148,22 +1192,15 @@ class Model:
             indices: model's indices
             !ONlY USED BY CHUNK DUMMIES! is_chunk_dummy
         """
-        self.animated_models.pop(identifier, None)
-        old = self.instanedmodels.get(identifier)
-        if old is not None:
-            for resource in ("vao", "vbo", "ibo", "instance_buffer",
-                             "layer_buffer"):
-                try:
-                    getattr(old, resource).release()
-                except Exception:
-                    pass
-        self.instanedmodels[identifier] = InstancedModel(
-            render=self.renderer,
-            indices = kwargs["indices"],
-            vertices = kwargs["vertices"],
-            is_chunk_dummy = kwargs.get("is_chunk_dummy"),
-            repeat_block_textures = identifier == "block",
-        )
+        if not identifier in self.instanedmodels:
+            self.animated_models.pop(identifier, None)
+            self.instanedmodels[identifier] = InstancedModel(
+                render=self.renderer,
+                indices = kwargs["indices"],
+                vertices = kwargs["vertices"],
+                is_chunk_dummy = kwargs.get("is_chunk_dummy"),
+                repeat_block_textures = identifier == "block",
+            )
 
     def load_blender_model(
         self,
@@ -1178,11 +1215,65 @@ class Model:
             self, identifier, path, position, texture, rotation
         )
 
-    def play_animation(self, identifier: str, animation: str, loop: bool = True):
-        self.animated_models[identifier].play(animation, loop=loop)
+    def play_animation(
+        self, identifier: str, animation: str, index: int, loop: bool = True
+    ):
+        """Play an animation on one zero-based instance index."""
+        source = self.instanedmodels[identifier]
+        if not isinstance(index, (int, np.integer)) or isinstance(index, bool):
+            raise TypeError("instance index must be an integer")
+        index = int(index)
+        if not 0 <= index < len(source.instances):
+            raise IndexError(
+                f"Instance index {index} is out of range for '{identifier}'"
+            )
 
-    def stop_animation(self, identifier: str, reset: bool = False):
-        self.animated_models[identifier].stop(reset=reset)
+        player_template = self.animated_models[identifier]
+        key = (identifier, index)
+        animated = self.animated_instance_models.get(key)
+        if animated is None:
+            animated_model = InstancedModel(
+                render=self.renderer,
+                indices=source.indices,
+                vertices=player_template.model_data.vertices,
+            )
+            animated_model.instances = source.instances[index:index + 1].copy()
+            animated_model.tex_insta = source.tex_insta[index:index + 1].copy()
+            animated_model.active_instances = animated_model.instances.copy()
+            animated_model.active_tex_insta = animated_model.tex_insta.copy()
+            animated_model.active_instance_indices = np.array([0], dtype=np.intp)
+            animated_model._upload()
+            player = BlenderAnimationPlayer(
+                player_template.model_data,
+                animated_model.set_vertices,
+            )
+            animated = (animated_model, player, True)
+            self.animated_instance_models[key] = animated
+
+        source.set_instance_animated(index, True)
+        animated[1].play(animation, loop=loop)
+        self.animated_instance_models[key] = (animated[0], animated[1], True)
+
+    def stop_animation(self, identifier: str, index: int, reset: bool = False):
+        """Stop one instance, holding its pose unless ``reset`` is true."""
+        source = self.instanedmodels[identifier]
+        if not isinstance(index, (int, np.integer)) or isinstance(index, bool):
+            raise TypeError("instance index must be an integer")
+        index = int(index)
+        if not 0 <= index < len(source.instances):
+            raise IndexError(
+                f"Instance index {index} is out of range for '{identifier}'"
+            )
+
+        key = (identifier, index)
+        animated = self.animated_instance_models.get(key)
+        if animated is None:
+            return
+
+        animated[1].stop(reset=reset)
+        if reset:
+            source.set_instance_animated(index, False)
+            self.animated_instance_models[key] = (animated[0], animated[1], False)
 
     
     def add_instances(self, positions:Sequence[Vec3 | Sequence[Number]] | np.ndarray, textures:list[int], model_identifier:str, rotations:list[list[Number]]=[]):
@@ -1195,16 +1286,63 @@ class Model:
     def remove_instance(self, index:Number, model_identifier:str):
         """Remove an instance at position from the specified model. Returns True if removed, False if not found."""
         if model_identifier in self.instanedmodels:
-            return self.instanedmodels[model_identifier].remove_instance(index)
+            if not isinstance(index, (int, np.integer)) or isinstance(index, bool):
+                raise TypeError("instance index must be an integer")
+            model = self.instanedmodels[model_identifier]
+            index = int(index)
+            if index < 0:
+                index += len(model.instances)
+            if not 0 <= index < len(model.instances):
+                raise IndexError("instance index out of range")
+            self._clear_animated_instances(model_identifier)
+            return model.remove_instance(index)
 
     def remove_instances(self, positions:Sequence[Vec3 | Sequence[Number]] | np.ndarray, model_identifier:str, upload=True):
+        if len(positions) == 0:
+            return 0
+        model = self.instanedmodels[model_identifier]
+        if np.any(_position_match_mask(model.instances[:, 3, :3], positions)):
+            self._clear_animated_instances(model_identifier)
         return self.instanedmodels[model_identifier].remove_instances(positions, upload=upload)
+
+    def _clear_animated_instances(self, identifier):
+        model = self.instanedmodels.get(identifier)
+        for (model_identifier, index), (animated_model, player, _) in tuple(
+            self.animated_instance_models.items()
+        ):
+            if model_identifier != identifier:
+                continue
+            player.stop(reset=True)
+            if model is not None:
+                model.set_instance_animated(index, False)
+            animated_model.vao.release()
+            animated_model.vbo.release()
+            animated_model.ibo.release()
+            animated_model.instance_buffer.release()
+            animated_model.layer_buffer.release()
+            del self.animated_instance_models[(model_identifier, index)]
 
     def render_one(self, identifier:str):
         animation = self.animated_models.get(identifier)
         if animation is not None:
             animation.update()
         self.instanedmodels[identifier].render()
+        source = self.instanedmodels[identifier]
+        active_indices = set(source.active_instance_indices.tolist())
+        for (model_identifier, index), (animated_model, player, enabled) in tuple(
+            self.animated_instance_models.items()
+        ):
+            if model_identifier != identifier or not enabled:
+                continue
+            player.update()
+            if index not in active_indices or getattr(source, "_hidden", False):
+                continue
+            animated_model.instances[0] = source.instances[index]
+            animated_model.tex_insta[0] = source.tex_insta[index]
+            animated_model.active_instances[0] = source.instances[index]
+            animated_model.active_tex_insta[0] = source.tex_insta[index]
+            animated_model._upload()
+            animated_model.render()
 
     def render(self):
         for identifier in self.instanedmodels.keys():
@@ -1296,22 +1434,15 @@ class Camera:
                 self.dx *= -1
 
         self.yaw += self.dx * self.sensitivity
-        self.pitch -= self.dy * self.sensitivity
+        self.pitch = max(-89.0, min(89.0, self.pitch - self.dy * self.sensitivity))
 
         self.last_x = x
         self.last_y = y
 
     def update(self, occupied, world=None):
 
-        point_to_world_center = Vec3(0, -1, 0)
+        gravity_direction = Vec3(0, -1, 0)
         world_up = Vec3(0, 1, 0)
-        if world is not None:
-            point_to_world_center = Vec3(*world.origin) - self.position
-
-            distance_to_world_center = np.linalg.norm(point_to_world_center.xyz)
-            if distance_to_world_center > 0:
-                point_to_world_center /= distance_to_world_center
-                world_up = -point_to_world_center
 
         yaw = math.radians(self.yaw)
         pitch = math.radians(self.pitch)
@@ -1379,7 +1510,7 @@ class Camera:
         # Match the legacy damping/gravity at 60 FPS while integrating by elapsed time.
         drag_rate = -60.0 * math.log(0.95)
         decay = math.exp(-drag_rate * physics_dt)
-        gravity_acceleration = point_to_world_center * (
+        gravity_acceleration = gravity_direction * (
             self.gravity * drag_rate / (1.0 - 0.95)
         )
         velocity = Vec3(self.vel_x, self.vel_y, self.vel_z)
@@ -1527,7 +1658,11 @@ def load_obj(file_path:str):
 
 CUBE_MODEL_INFO = load_obj("assets/models/block.obj")
 
-CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890:!? .-"
+CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890:!? .-',"
+
+import builtins
+
+builtins.CHARSET = CHARSET
 
 class InstancedText:
     def __init__(self, **kwargs):
@@ -1542,7 +1677,7 @@ class InstancedText:
         self.is_hud_text = kwargs.get("is_hud_text", False)
         self.program = kwargs["render"].HUDText_program if self.is_hud_text else kwargs["render"].text_program
         self.charset_lookup = {}
-        for idx, key in enumerate(kwargs["charset"]):
+        for idx, key in enumerate(CHARSET):
             self.charset_lookup[key] = idx
 
         #quad facing X-
@@ -2128,7 +2263,7 @@ class INVSCR:
         finally:
             self.ctx.enable(moderngl.DEPTH_TEST)
 
-
+"""
 if __name__ == "__main__":
     def init(render:Render):
         GRASS = 0
@@ -2192,3 +2327,5 @@ if __name__ == "__main__":
         render.text.render()
 
     render = Render(init, update)
+
+"""

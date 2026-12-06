@@ -38,9 +38,9 @@ More trubleshooting coming later.
 #
 
 ### MODDING
-Modding is new, so it may be not fully supporte.
+Modding is new, so it may be not fully supported.
 
-Then make a Mod.py file and import OMOMEFEGINTERFACER, then use the function provided by te moule.
+Then make a Mod.py file and import OMOMEFEGINTERFACER, then use the function provided by the moule.
 
 here's a test mod that i made:
 mods/TestMod/Mod.py:

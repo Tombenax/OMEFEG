@@ -1,0 +1,12 @@
+PyOpenAL
+PySDL2
+colorama
+desktop_notifier
+glfw
+kivy
+moderngl
+numpy
+perlin-noise
+pillow
+pyrr
+requests
